@@ -37,6 +37,7 @@ from backend.services.widget_features import parse_widget_features
 from backend.config import get_settings
 from backend.services.rag import format_llm_error, load_llm_config, sanitize_kb_source_url, stream_rag_response
 from backend.services.rag_retrieval_log import persist_rag_retrieval
+from backend.services.sse_keepalive import with_keepalive
 from backend.services.sse_metrics import count_stream
 from backend.utils import serialize_row
 
@@ -620,4 +621,5 @@ async def send_message(
         else:
             yield f"data: {json.dumps({'type': 'done', 'user_message_id': user_message_id})}\n\n"
 
-    return StreamingResponse(count_stream(event_stream()), media_type="text/event-stream")
+    # Keepalive comments stop proxies (nginx: 60 s idle) from cutting the stream while the model thinks.
+    return StreamingResponse(count_stream(with_keepalive(event_stream())), media_type="text/event-stream")
