@@ -6,16 +6,21 @@
 #    (dependency confusion). Install the pinned version from the local wheel only, with no index
 #    and no dependencies:
 #
-#      pip install --no-index --no-deps --find-links wheels "document-extractor==0.1.0.dev0"
+#      pip install --no-index --no-deps --find-links wheels --require-hashes -r wheels/document-extractor.lock.txt
 #
-#    wheels/ must hold document_extractor-0.1.0.dev0-py3-none-any.whl (git-ignored). Build it with
-#      python -m pip wheel --no-deps --wheel-dir wheels <path-to-text_extraction_and_ocr>
+#    wheels/ must hold document_extractor-1.0.0-py3-none-any.whl (git-ignored), the build of
+#    document-extractor commit 6c1040a. The lock file pins its SHA-256, so any other build is
+#    refused, including the v1.0.0 release, whose wheel has the same file name. Build it from a
+#    clean copy of that commit:
+#      git -C <path-to-text_extraction_and_ocr> archive 6c1040a05931a1c7ee5188c53365e5f3db019beb | tar -x -C <empty-dir>
+#      python -m pip wheel --no-deps --wheel-dir wheels <empty-dir>
 #
 # 2) Then its runtime dependencies, listed below:
 #
 #      pip install -r backend/requirements-docintel.txt
 #
-#    They mirror the wheel metadata of document-extractor 0.1.0.dev0: the base requirements plus
+#    They mirror the wheel metadata of document-extractor 1.0.0 (commit 6c1040a), which lists the
+#    same packages as 0.1.0.dev0 did: the base requirements plus
 #    the [ocr] extra. Deliberately NOT installed:
 #    - PyMuPDF (the [mupdf] extra) is AGPL-3.0. AIVA uses the pdfium engine and renders pages
 #      with pypdfium2.
@@ -38,7 +43,7 @@
 #
 #    The Docker image does steps 1-4 when built with --build-arg WITH_DOC_INTEL=1.
 
-# document-extractor 0.1.0.dev0: base requirements
+# document-extractor 1.0.0 (commit 6c1040a): base requirements
 beautifulsoup4>=4.12
 charset-normalizer>=3.0
 lxml>=5.0
