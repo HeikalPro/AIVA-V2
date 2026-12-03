@@ -77,7 +77,7 @@ async def download_role_report_pdf(
     pdf_bytes = build_role_report_pdf(report)
     stamp = report["generated_at"][:10]
     suffix = f"-account-{account_id}" if account_id is not None else ""
-    filename = f"gochat247-role-report{suffix}-{stamp}.pdf"
+    filename = f"goai-role-report{suffix}-{stamp}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

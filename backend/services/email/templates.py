@@ -13,7 +13,7 @@ from pathlib import Path
 from backend.config import get_settings
 from backend.services.email.base import EmailMessage, InlineImage
 
-# Navy from the GoChat247 / AIVA marks; the lighter blue matches the app's --primary.
+# Navy from the AIVA wordmark; the lighter blue matches the app's --primary.
 BRAND_NAVY = "#1b4b82"
 BRAND_BLUE = "#0070c7"
 INK = "#1f2937"
@@ -29,21 +29,21 @@ _MONO = "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
 # remote-image setting — clients that block remote images still render these.
 _ASSET_DIR = Path(__file__).resolve().parents[2] / "assets" / "email"
 
-_GOCHAT_CID = "aiva-gochat247-logo"
+_MARK_CID = "aiva-goai-mark"
 _GOAI_CID = "aiva-goai-logo"
 
 # Fallback URLs, used only by senders that cannot attach (Zoho Mail API).
 # These point at the frontend's public/ folder, which Vite copies to the site root.
-_GOCHAT_LOGO_FILE = "GoChat247_blue_transparent.png"
+_MARK_LOGO_FILE = "GoAI_mark.png"
 _GOAI_LOGO_FILE = "GoAI_logo.png"
 
 
-def _gochat_logo_url() -> str:
+def _mark_logo_url() -> str:
     settings = get_settings()
     configured = (settings.email_logo_url or "").strip()
     if configured:
         return configured
-    return f"{settings.frontend_url.rstrip('/')}/{_GOCHAT_LOGO_FILE}"
+    return f"{settings.frontend_url.rstrip('/')}/{_MARK_LOGO_FILE}"
 
 
 def _goai_logo_url() -> str:
@@ -57,7 +57,7 @@ def _goai_logo_url() -> str:
 def _brand_image_specs() -> list[tuple[str, Path, str]]:
     """(cid, on-disk path, fallback url) for each logo the letterhead uses."""
     return [
-        (_GOCHAT_CID, _ASSET_DIR / "gochat247.png", _gochat_logo_url()),
+        (_MARK_CID, _ASSET_DIR / "goai-mark.png", _mark_logo_url()),
         (_GOAI_CID, _ASSET_DIR / "goai.png", _goai_logo_url()),
     ]
 
@@ -104,7 +104,7 @@ def _aiva_wordmark_html() -> str:
 
 
 def _header_html(eyebrow: str | None) -> str:
-    logo = _img_src(_GOCHAT_CID)
+    logo = _img_src(_MARK_CID)
     eyebrow_cell = ""
     if eyebrow:
         eyebrow_cell = (
@@ -112,7 +112,7 @@ def _header_html(eyebrow: str | None) -> str:
             f'line-height:16px;letter-spacing:1.5px;text-transform:uppercase;color:{MUTED};">'
             f"{html.escape(eyebrow)}</td>"
         )
-    # The mark is dark navy on transparent, so it needs a white plate under it —
+    # The mark is dark on transparent, so it needs a white plate under it —
     # clients that force dark mode invert the cell behind it, not the image.
     return f"""\
 <tr>
@@ -120,7 +120,7 @@ def _header_html(eyebrow: str | None) -> str:
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
 <tr>
 <td valign="middle" bgcolor="#ffffff" style="width:56px;padding-right:14px;background-color:#ffffff;border-radius:6px;">
-<img src="{html.escape(logo, quote=True)}" width="48" height="48" alt="GoChat247"
+<img src="{html.escape(logo, quote=True)}" width="48" height="48" alt="GoAI"
 style="display:block;width:48px;height:48px;border:0;outline:none;text-decoration:none;
 font-family:{_FONT};font-size:10px;line-height:14px;color:{BRAND_NAVY};">
 </td>
@@ -153,8 +153,8 @@ text-decoration:none;font-family:{_FONT};font-size:11px;line-height:16px;color:{
 This is an automated message from AIVA. Please do not reply to this email.
 </p>
 <p style="margin:0;font-family:{_FONT};font-size:12px;line-height:18px;color:{MUTED};">
-AIVA &mdash; a <strong style="color:{BRAND_NAVY};">GoChat247</strong> product.
-&copy; GoChat247. All rights reserved.
+AIVA &mdash; a <strong style="color:{BRAND_NAVY};">GoAI</strong> product.
+&copy; GoAI. All rights reserved.
 </p>
 </td>
 </tr>"""
@@ -362,7 +362,7 @@ def render_text(
     if footer_note:
         lines.append(footer_note)
     lines.append("This is an automated message from AIVA. Please do not reply to this email.")
-    lines.append("AIVA - a GoChat247 product. (c) GoChat247. All rights reserved.")
+    lines.append("AIVA - a GoAI product. (c) GoAI. All rights reserved.")
     return "\n".join(lines) + "\n"
 
 

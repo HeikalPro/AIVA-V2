@@ -260,7 +260,7 @@ def build_role_report_pdf(report: dict) -> bytes:
         rightMargin=1.5 * cm,
         topMargin=1.5 * cm,
         bottomMargin=1.5 * cm,
-        title="GoChat247 Role Report",
+        title="GoAI Role Report",
     )
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
@@ -281,7 +281,7 @@ def build_role_report_pdf(report: dict) -> bytes:
     body_style = styles["Normal"]
 
     story: list[Any] = []
-    story.append(Paragraph("GoChat247 — Roles Report", title_style))
+    story.append(Paragraph("GoAI — Roles Report", title_style))
     story.append(
         Paragraph(
             f"<b>Organization:</b> {_pdf_text(str(report['organization_name']))}<br/>"

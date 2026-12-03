@@ -152,7 +152,7 @@ _TOKEN_REFRESH_MARGIN_SECONDS = 300.0  # refresh 5 minutes before the token expi
 _UNKNOWN_TOKEN_CACHE_SECONDS = 300.0
 _PAGE_SIZE = 200
 _MAX_SCANNED_ITEMS = 200_000  # a runaway library stops the listing (complete=False) rather than the server
-_USER_AGENT = "NONISV|GoChat247|AIVA-DocIntel/1.0"  # Microsoft's recommended traffic decoration
+_USER_AGENT = "NONISV|GoAI|AIVA-DocIntel/1.0"  # Microsoft's recommended traffic decoration
 _MB = 1024 * 1024
 
 # test_connection() answers within the UI's (and nginx's 60 s) patience: no new step starts

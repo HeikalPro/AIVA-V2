@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     frontend_url: str = "http://localhost:5173"
     # Logos shown in the email letterhead. Must be publicly reachable URLs — mail
     # clients fetch them over the internet, so localhost only works in local tests.
-    # Empty falls back to <frontend_url>/GoChat247_blue_transparent.png.
+    # Empty falls back to <frontend_url>/GoAI_mark.png.
     email_logo_url: str = ""
     # Optional AIVA wordmark artwork; empty renders the wordmark as styled text,
     # which also keeps the brand readable when a client blocks remote images.
