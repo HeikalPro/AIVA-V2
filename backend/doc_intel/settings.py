@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
@@ -35,8 +36,18 @@ class DocIntelSettings(BaseSettings):
     max_pages: int = Field(default=300, ge=1, le=5000)
     extraction_timeout_seconds: int = Field(default=900, ge=30, le=7200)
     extraction_mode: str = "balanced"  # fast | balanced | accurate
-    ocr_languages: str = "ara,eng"  # Tesseract codes, comma separated
+    ocr_languages: str = "ara,eng"  # language codes (ara, eng, ...), comma separated
+    # OCR engine; both run locally, never a cloud service. "paddleocr" reads the small text of
+    # tables inside pictures (rate sheets, scans) far better than "tesseract".
+    ocr_engine: Literal["paddleocr", "tesseract"] = "paddleocr"
+    # "full" also finds tables inside pictures and tables without ruled lines; "ruled" only
+    # tables drawn with lines in the PDF itself.
+    table_detection: Literal["full", "ruled"] = "full"
     tesseract_cmd: str | None = None  # full path when tesseract is not on PATH
+    # Folder holding the PaddleOCR models (one sub-folder per model). Empty = the
+    # PADDLE_OCR_MODEL_DIR environment variable, then PaddleX's cache. Models are never
+    # downloaded at run time: the Docker image installs them.
+    paddle_model_dir: str | None = None
 
     # Chunking / embedding limits (per document).
     max_chunks: int = Field(default=2000, ge=1, le=20000)
@@ -84,6 +95,11 @@ class DocIntelSettings(BaseSettings):
     # never write to tables outside this module.
     audit_enabled: bool = True
     error_log_enabled: bool = True
+
+    @field_validator("ocr_engine", "table_detection", mode="before")
+    @classmethod
+    def _lower(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @property
     def storage_path(self) -> Path:

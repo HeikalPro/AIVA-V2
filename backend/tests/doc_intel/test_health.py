@@ -49,6 +49,8 @@ async def publish_one(env: Env, variant: int = 0) -> int:
         ("embedding", f"Embedding endpoint rejected the API key (HTTP 401) ({EMBED_BASE_URL})", "SOVEREIGNEG_API_KEY"),
         ("embedding", "Embedding endpoint returned HTTP 503 (x)", "provider is failing"),
         ("extraction", "Tesseract Arabic language data (ara) not found", "tesseract-ocr-ara"),
+        ("extraction", "PaddleOCR models not found on the server: arabic_PP-OCRv5_mobile_rec", "WITH_DOC_INTEL=1"),
+        ("extraction", "PaddleOCR is not installed on the server", "DOC_INTEL_OCR_ENGINE=tesseract"),
         ("extraction", "document-extractor is not installed in the backend environment", "Install document-extractor"),
         ("knowledge_sync", "2 published documents lost their chunks or queue assignment — Republish", "Republish the affected"),
         ("knowledge_sync", "The import worker is not running", "Restart the backend"),
@@ -216,6 +218,44 @@ async def test_extraction_without_arabic_ocr_data(env: Env):
     c = component(await run_checks(env.health_deps(extraction=module), component="extraction"), "extraction")
     assert (c.status, c.reason) == ("FAILED", "Tesseract Arabic language data (ara) not found")
     assert "tesseract-ocr-ara" in c.suggested_action
+
+
+def _paddle_module(**paddle: object) -> FakeExtractionModule:
+    module = FakeExtractionModule()
+    info = module.smoke["info"]
+    info["ocr_engine"] = "paddleocr"
+    info["paddleocr"] = {
+        "installed": True, "error": None, "models_missing": [],
+        "models_required": ["PP-OCRv5_mobile_det", "arabic_PP-OCRv5_mobile_rec", "en_PP-OCRv5_mobile_rec"],
+        **paddle,
+    }
+    # Tesseract is not needed with PaddleOCR: its absence must not fail the check.
+    info["tesseract_available"] = False
+    info["ocr_languages_installed"] = None
+    return module
+
+
+@pytest.mark.asyncio
+async def test_extraction_with_paddleocr_ready(env: Env):
+    c = component(await run_checks(env.health_deps(extraction=_paddle_module()), component="extraction"), "extraction")
+    assert c.status == "HEALTHY"
+    assert c.reason.startswith("document-extractor 0.1.0 with PaddleOCR ready")
+
+
+@pytest.mark.asyncio
+async def test_extraction_with_paddleocr_not_installed(env: Env):
+    module = _paddle_module(installed=False)
+    c = component(await run_checks(env.health_deps(extraction=module), component="extraction"), "extraction")
+    assert (c.status, c.reason) == ("FAILED", "PaddleOCR is not installed on the server")
+    assert "WITH_DOC_INTEL=1" in c.suggested_action
+
+
+@pytest.mark.asyncio
+async def test_extraction_with_paddleocr_models_missing(env: Env):
+    module = _paddle_module(models_missing=["arabic_PP-OCRv5_mobile_rec"])
+    c = component(await run_checks(env.health_deps(extraction=module), component="extraction"), "extraction")
+    assert (c.status, c.reason) == ("FAILED", "PaddleOCR models not found on the server: arabic_PP-OCRv5_mobile_rec")
+    assert "WITH_DOC_INTEL=1" in c.suggested_action  # the PaddleOCR rule wins over the Arabic one
 
 
 @pytest.mark.asyncio
