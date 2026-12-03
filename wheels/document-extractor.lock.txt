@@ -1,0 +1,9 @@
+# The document-extractor build AIVA installs (the wheel itself is git-ignored).
+#
+# Built from commit 6c1040a05931a1c7ee5188c53365e5f3db019beb (branch feature/v1.1-data-access)
+# of the private text_extraction_and_ocr repository. That commit still reports version 1.0.0,
+# so its wheel has the same file name as the v1.0.0 release: the SHA-256 below accepts only
+# this build. Install it with no package index and no dependencies:
+#
+#   pip install --no-index --no-deps --find-links wheels --require-hashes -r wheels/document-extractor.lock.txt
+document-extractor==1.0.0 --hash=sha256:0864765dce1dfdb3fed872a8adc0659ac82225f081e9df4065c0cd372464d63e
