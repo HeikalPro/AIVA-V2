@@ -13,6 +13,7 @@ Integration tests point ``KbTables`` at the isolated ``DI_TEST_KB_CORPUS`` /
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -276,6 +277,36 @@ class KbStore:
         except oracledb.DatabaseError as ex:
             raise _db_failure(ex) from ex
         return _queue_changes(before, after, queue_keys)
+
+    def update_config(
+        self,
+        *,
+        corpus_id_hex: str,
+        transform: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Read-modify-write the corpus config under the same row lock publishing takes.
+
+        ``transform`` receives a private copy of the current config and returns the new
+        one. Anything it raises propagates and the transaction rolls back, so nothing is
+        written. Serialized with publish / set_queues, so neither loses the other's
+        queue changes. Returns ``(before, after)``.
+        """
+        cid = _corpus_bytes(corpus_id_hex)
+        if cid is None:
+            raise PublishFailed(_CORPUS_NOT_FOUND, code="corpus_not_found")
+        try:
+            with self._connect() as conn, conn.cursor() as cur:
+                before = self._lock_config(cur, cid)
+                if before is None:
+                    raise PublishFailed(_CORPUS_NOT_FOUND, code="corpus_not_found")
+                after = transform(copy.deepcopy(before))
+                if after != before:
+                    self._write_config(cur, cid, after)
+        except PublishFailed:
+            raise
+        except oracledb.DatabaseError as ex:
+            raise _db_failure(ex) from ex
+        return before, after
 
     # ---- helpers ----------------------------------------------------------------------------
 

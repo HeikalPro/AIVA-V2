@@ -244,6 +244,50 @@ def test_set_queues_unknown_queue():
     assert info.value.code == "unknown_queue" and conn.transactions == ["rollback"]
 
 
+def test_update_config_writes_the_transform_under_the_row_lock():
+    kb, conn = store()
+
+    def rename_halan(cfg):
+        cfg["queue_groups"]["HALAN"]["label"] = "Halan Main"
+        return cfg
+
+    before, after = kb.update_config(corpus_id_hex=CORPUS_ID, transform=rename_halan)
+    assert conn.verbs() == ["SELECT FOR UPDATE", "UPDATE"] and conn.transactions == ["commit"]
+    assert written_config(conn)["queue_groups"]["HALAN"]["label"] == "Halan Main"
+    assert before["queue_groups"]["HALAN"]["label"] != "Halan Main"  # transform got a private copy
+    assert after["queue_groups"]["HALAN"]["label"] == "Halan Main"
+
+
+def test_update_config_skips_the_write_when_nothing_changed():
+    kb, conn = store()
+    kb.update_config(corpus_id_hex=CORPUS_ID, transform=lambda cfg: cfg)
+    assert conn.verbs() == ["SELECT FOR UPDATE"] and conn.transactions == ["commit"]
+
+
+def test_update_config_rolls_back_when_the_transform_raises():
+    kb, conn = store()
+
+    def refuse(cfg):
+        raise ValueError("A queue needs at least one topic")
+
+    with pytest.raises(ValueError, match="at least one topic"):
+        kb.update_config(corpus_id_hex=CORPUS_ID, transform=refuse)
+    assert conn.verbs() == ["SELECT FOR UPDATE"] and conn.transactions == ["rollback"]
+
+
+def test_update_config_missing_corpus_and_lock_timeout():
+    kb, conn = store(found=False)
+    with pytest.raises(PublishFailed) as info:
+        kb.update_config(corpus_id_hex=CORPUS_ID, transform=lambda cfg: cfg)
+    assert info.value.code == "corpus_not_found" and conn.transactions == ["rollback"]
+
+    kb, conn = store()
+    conn.raise_on(r"FOR UPDATE", oracledb.DatabaseError("ORA-30006: resource busy; acquire with WAIT timeout expired"))
+    with pytest.raises(PublishFailed) as info:
+        kb.update_config(corpus_id_hex=CORPUS_ID, transform=lambda cfg: cfg)
+    assert info.value.code == "locked" and conn.transactions == ["rollback"]
+
+
 def test_chunk_counts():
     kb, conn = store()
     conn.on(r"GROUP BY", [("kbdoc-1", 4), ("kbdoc-3", 2)])
