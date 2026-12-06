@@ -20,14 +20,25 @@
 #      pip install -r backend/requirements-docintel.txt
 #
 #    They mirror the wheel metadata of document-extractor 1.0.0 (commit 6c1040a), which lists the
-#    same packages as 0.1.0.dev0 did: the base requirements plus
-#    the [ocr] extra. Deliberately NOT installed:
+#    same packages as 0.1.0.dev0 did: the base requirements plus the [ocr] and [ocr-paddle]
+#    extras. Deliberately NOT installed:
 #    - PyMuPDF (the [mupdf] extra) is AGPL-3.0. AIVA uses the pdfium engine and renders pages
-#      with pypdfium2.
+#      with pypdfium2. (PaddleOCR does not need it.)
 #    - The [intelligence], [vision-*], [ocr-azure] and [llamaparse] extras send document data
 #      to external services.
+#    - opencv-python-headless (the [ocr-enhance] extra): PaddleX brings its own OpenCV build and
+#      the two must not be installed together.
 #
-# 3) OCR needs the Tesseract binary with Arabic and English data (Debian/Ubuntu):
+# 3) OCR. The default engine is PaddleOCR (DOC_INTEL_OCR_ENGINE=paddleocr): it reads the small
+#    text of tables inside pictures (rate sheets, scans) far better than Tesseract. It runs
+#    locally and needs its models on disk: PP-OCRv5_mobile_det plus the recognition model of each
+#    OCR language (arabic_PP-OCRv5_mobile_rec and en_PP-OCRv5_mobile_rec for ara,eng). AIVA never
+#    lets it download them at run time; the Docker image installs them at build time into
+#    PADDLE_PDX_CACHE_HOME (/opt/paddlex). Elsewhere, fetch them once with PaddleOCR's
+#    TextDetection/TextRecognition, or copy the model folders into DOC_INTEL_PADDLE_MODEL_DIR.
+#    Its system libraries (Debian/Ubuntu): sudo apt-get install libgomp1 libgl1 libglib2.0-0
+#
+#    Tesseract stays installed as the alternative engine (DOC_INTEL_OCR_ENGINE=tesseract):
 #
 #      sudo apt-get install tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng
 #
@@ -56,3 +67,10 @@ striprtf>=0.0.26
 
 # document-extractor[ocr]
 pytesseract>=0.3.10
+
+# document-extractor[ocr-paddle]: the versions document-extractor 6c1040a was tested with.
+# paddlex pins opencv-contrib-python 4.10.0.84 itself; numpy must stay below 2.4 for it.
+paddlepaddle==3.3.1
+paddleocr==3.7.0
+paddlex==3.7.2
+numpy==2.3.5

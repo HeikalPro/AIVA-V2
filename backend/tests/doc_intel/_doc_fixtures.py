@@ -28,10 +28,16 @@ _WINDOWS_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 
 def make_settings(tmp_path: Path, **overrides: Any) -> DocIntelSettings:
-    """Settings that ignore every .env file: storage under ``tmp_path``, short timeouts."""
+    """Settings that ignore every .env file: storage under ``tmp_path``, short timeouts.
+
+    The real-OCR tests are written for Tesseract (a small install every test machine can
+    have), so the engine defaults to it here; the PaddleOCR default of production is tested
+    on its own (test_extraction: settings defaults, job, options, diagnostics)."""
     values: dict[str, Any] = {
         "storage_dir": str(tmp_path / "doc_intel"),
         "extraction_timeout_seconds": 120,
+        "ocr_engine": "tesseract",
+        "table_detection": "ruled",
     }
     values.update(overrides)
     return DocIntelSettings(_env_file=None, **values)

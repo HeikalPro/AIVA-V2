@@ -112,13 +112,25 @@ OCR_INSTALL_ACTION = (
     "Install Tesseract with the Arabic and English language packs on the server "
     "(apt install tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng), then Retry"
 )
+PADDLE_INSTALL_ACTION = (
+    "Install PaddleOCR and its models on the server (rebuild the backend image with "
+    "--build-arg WITH_DOC_INTEL=1), or set DOC_INTEL_OCR_ENGINE=tesseract, then Retry"
+)
 _CHECK_FILE_ACTION = "Open the file on your computer to check it is not damaged, save a new copy and upload that"
-_SETTINGS_ACTION = "Check the DOC_INTEL_EXTRACTION_MODE and DOC_INTEL_OCR_LANGUAGES settings"
+_SETTINGS_ACTION = (
+    "Check the DOC_INTEL_EXTRACTION_MODE, DOC_INTEL_OCR_LANGUAGES, DOC_INTEL_OCR_ENGINE and "
+    "DOC_INTEL_TABLE_DETECTION settings"
+)
 _SPLIT_ACTION = "Split the document into smaller files and upload them separately"
 NO_TEXT_REASON = (
-    "No text could be extracted — if this is a scanned document, OCR (Tesseract + Arabic data) "
-    "must be installed on the server"
+    "No text could be extracted — if this is a scanned document, the server's OCR engine "
+    "(with Arabic support) must be installed"
 )
+
+OCR_ENGINES = ("paddleocr", "tesseract")
+TABLE_DETECTIONS = ("full", "ruled")
+# PaddleOCR's CPU threads: one, like Tesseract's OMP_THREAD_LIMIT=1 (the API process serves chat).
+PADDLE_CPU_THREADS = 1
 
 _WINDOWS_PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|\\\\)[^\s'\"<>|),;]*")
 _POSIX_PATH = re.compile(r"(?<![\w/.~-])/[^\s/'\"<>),;]+/[^\s'\"<>),;]*")
@@ -227,8 +239,10 @@ def _prepare_process() -> None:
     # belt and braces.
     for key in [k for k in os.environ if k.upper().startswith(("DOCUMENT_EXTRACTOR_", "CRM_", "MICROSOFT_"))]:
         os.environ.pop(key, None)
-    # One Tesseract thread and a lower CPU priority: the API process serves chat.
+    # One OCR thread and a lower CPU priority: the API process serves chat.
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    # No model-hoster check when PaddleOCR is imported: its models are installed locally.
+    os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     if hasattr(os, "nice"):
         try:
             os.nice(10)
@@ -302,6 +316,8 @@ def _extract(job: dict[str, Any]) -> _Extracted:
         "version": getattr(de, "__version__", None),
         "mode": options.mode,
         "ocr_languages": list(options.ocr_languages),
+        "ocr_engine": options.ocr_engine,
+        "table_detection": options.table_detection,
         "pdf_engine": "pdfium" if kind == "pdf" else None,
         "fallback": None,
         "seconds": None,
@@ -332,18 +348,53 @@ def _import_extractor() -> Any:
     return document_extractor
 
 
+def ocr_engine_of(job: dict[str, Any]) -> str:
+    """The job's OCR engine. Jobs written before the setting existed meant Tesseract."""
+    engine = str(job.get("ocr_engine") or "tesseract").strip().lower()
+    if engine not in OCR_ENGINES:
+        raise JobFailed("config_error", f"The extraction settings are invalid: unknown OCR engine {engine!r}",
+                        _SETTINGS_ACTION)
+    return engine
+
+
+def _table_detection_of(job: dict[str, Any]) -> str:
+    """The job's table detection. Jobs written before the setting existed meant "ruled"."""
+    detection = str(job.get("table_detection") or "ruled").strip().lower()
+    if detection not in TABLE_DETECTIONS:
+        raise JobFailed("config_error",
+                        f"The extraction settings are invalid: unknown table detection {detection!r}",
+                        _SETTINGS_ACTION)
+    return detection
+
+
+def _ocr_install_action(job: dict[str, Any]) -> str:
+    return PADDLE_INSTALL_ACTION if ocr_engine_of(job) == "paddleocr" else OCR_INSTALL_ACTION
+
+
 def _options(de: Any, job: dict[str, Any], **overrides: Any) -> Any:
     """Every option explicit, so no library default or settings file decides anything."""
     max_pages = int(job["max_pages"])
+    engine = ocr_engine_of(job)
     extra: dict[str, Any] = {}
-    tesseract_cmd = str(job.get("tesseract_cmd") or "").strip()
-    if tesseract_cmd:
-        extra["tesseract_cmd"] = tesseract_cmd
+    if engine == "tesseract":
+        tesseract_cmd = str(job.get("tesseract_cmd") or "").strip()
+        if tesseract_cmd:
+            extra["tesseract_cmd"] = tesseract_cmd
+    else:
+        extra["paddle_allow_download"] = False  # models are installed with the server, never fetched
+        # Must match OMP_THREAD_LIMIT=1 (see _prepare_process). With Paddle's default thread
+        # count under that limit, its oneDNN recognizer misreads most table cells, and
+        # differently on each run (hotel rate sheets: 38 of 240 prices instead of 240).
+        extra["paddle_cpu_threads"] = PADDLE_CPU_THREADS
+        model_dir = str(job.get("paddle_model_dir") or "").strip()
+        if model_dir:
+            extra["paddle_model_dir"] = model_dir
     fields: dict[str, Any] = {
         "mode": str(job["mode"]),
         "ocr": "auto",
         "ocr_languages": tuple(str(x) for x in job["ocr_languages"]),
-        "ocr_engine": "tesseract",  # local; never the cloud engines
+        "ocr_engine": engine,  # local (PaddleOCR or Tesseract); never the cloud engines
+        "table_detection": _table_detection_of(job),  # "full": tables inside pictures too
         "describe_images": False,  # vision providers send images to an API
         "vision_provider": None,
         "max_pages": max_pages,
@@ -391,7 +442,7 @@ def _library_failure(de: Any, exc: Exception) -> JobFailed:
                          INSTALL_ACTION)
     if isinstance(exc, de.OCRError):
         return JobFailed("ocr_failed", f"OCR failed: {detail}",
-                         "Check Tesseract under Monitoring → Extraction service, then Retry")
+                         "Check the OCR engine under Monitoring → Extraction service, then Retry")
     if isinstance(exc, de.DocumentParsingError):
         return JobFailed("parse_error", f"The file could not be parsed: {detail}", _CHECK_FILE_ACTION)
     if isinstance(exc, de.ConfigurationError):
@@ -446,7 +497,8 @@ def _too_many_pages(pages: int, limit: int) -> JobFailed:
 def _no_text(doc: NormalizedDocument) -> JobFailed:
     codes = {w.code for w in doc.warnings}
     ocr_missing = bool(codes & {"ocr_unavailable", "ocr_skipped", "arabic_ocr_unavailable"})
-    action = OCR_INSTALL_ACTION if ocr_missing else (
+    install = PADDLE_INSTALL_ACTION if doc.extractor.get("ocr_engine") == "paddleocr" else OCR_INSTALL_ACTION
+    action = install if ocr_missing else (
         "OCR ran but found no readable text — check the file, or upload a text-based PDF or DOCX"
     )
     return JobFailed("no_text", NO_TEXT_REASON, action)
@@ -532,9 +584,64 @@ def to_normalized(doc: Any, *, filename: str, media_type: str, sha256: str, kind
     )
 
 
+def table_markdown(table: Any) -> str:
+    """A table as Markdown with every header row folded into ONE header line.
+
+    The library's ``to_markdown()`` puts only the first header row in the Markdown header;
+    the others (a hotel grid's "Single | Double" under each room name) come out as body rows.
+    The chunker repeats the header line above every piece of a table too big for one chunk,
+    so the header must be a single line that names each column in full: header rows are
+    joined column by column ("Deluxe Room / Double"), each text once. A table with at most
+    one header row, or with nothing but header rows, keeps the library's Markdown.
+
+    Header rows the library did not mark count too (see ``_unmarked_header_rows``): in a
+    table found in a picture it often marks only the first one.
+    """
+    rows = table.to_rows()
+    n = max(table.header_rows(), _unmarked_header_rows(rows))
+    if not rows or n <= 1 or n >= len(rows):
+        return table.to_markdown()
+
+    def esc(s: str) -> str:
+        return s.replace("|", "\\|").replace("\n", " ").strip()
+
+    names = []
+    for col in range(len(rows[0])):
+        parts: list[str] = []
+        for row in rows[:n]:
+            text = esc(row[col])
+            if text and text not in parts:
+                parts.append(text)
+        names.append(" / ".join(parts))
+    lines = ["| " + " | ".join(names) + " |", "|" + "|".join(" --- " for _ in names) + "|"]
+    lines += ["| " + " | ".join(esc(x) for x in row) + " |" for row in rows[n:]]
+    return "\n".join(lines)
+
+
+_NUMBER_CELL = re.compile(r"^[-+]?\(?\d[\d,]*(?:\.\d+)?%?\)?$")
+_MAX_UNMARKED_HEADER_ROWS = 4
+
+
+def _unmarked_header_rows(rows: list[list[str]]) -> int:
+    """How many leading rows of a numeric table are labels: rows without a single number above
+    a body whose rows nearly all hold one (a rate grid's room names, then "Single | Double").
+    0 when there are more than a few such rows or the body is mostly text: then the rows are
+    content, not labels."""
+    def has_number(row: list[str]) -> bool:
+        return any(_NUMBER_CELL.match(cell.strip()) for cell in row if cell.strip())
+
+    k = 0
+    while k < len(rows) and not has_number(rows[k]):
+        k += 1
+    body = rows[k:]
+    if k > _MAX_UNMARKED_HEADER_ROWS or not body:
+        return 0
+    return k if sum(1 for row in body if has_number(row)) >= 0.8 * len(body) else 0
+
+
 def _block_text(doc: Any, block: Any, scanned: set[int]) -> str:
     if block.kind == "table" and block.table is not None:
-        return block.table.to_markdown() or block.table.to_text()
+        return table_markdown(block.table) or block.table.to_text()
     if block.kind == "image":
         # A picture's OCR text; on a scanned page the page's own OCR blocks already carry it.
         image = doc.images.get(block.image_id or "")
@@ -600,7 +707,8 @@ def _check_arabic_layer(de: Any, normalized: NormalizedDocument, data: bytes, jo
             NormalizedWarning(
                 code="arabic_ocr_unavailable",
                 message=f"Page OCR is unavailable ({exc.detail}) — Arabic words in this document may be garbled. "
-                        "Install Tesseract with the Arabic language pack, then Retry",
+                        + ("Install PaddleOCR with its Arabic model, then Retry" if ocr_engine_of(job) == "paddleocr"
+                           else "Install Tesseract with the Arabic language pack, then Retry"),
             ),
         ]
         return normalized
@@ -931,10 +1039,11 @@ def crm_document(extracted: _Extracted, *, filename: str) -> Any:
 
 
 def _document_from_ocr(de: Any, doc: Any, normalized: NormalizedDocument, filename: str) -> Any:
+    engine = str(normalized.extractor.get("ocr_engine") or "tesseract")
     blocks = [
         de.Block(
             id=f"{doc.id}:ocr{index}", kind="paragraph", text=block.text, reading_index=index,
-            provenance=[de.Provenance(page=block.pages[0], source="ocr", engine="tesseract")] if block.pages else [],
+            provenance=[de.Provenance(page=block.pages[0], source="ocr", engine=engine)] if block.pages else [],
         )
         for index, block in enumerate(normalized.blocks)
     ]

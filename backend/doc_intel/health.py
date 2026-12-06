@@ -109,6 +109,13 @@ SUGGESTED_ACTIONS: tuple[tuple[frozenset[str] | None, re.Pattern[str], str], ...
         "Check the embedding endpoint (base_url) and outbound HTTPS from the server to the provider",
     ),
     (
+        # Before the Arabic/Tesseract rules: a PaddleOCR reason may name Arabic models too.
+        frozenset({"extraction"}),
+        re.compile(r"PaddleOCR", re.I),
+        "Rebuild the backend image with --build-arg WITH_DOC_INTEL=1 (it installs PaddleOCR and its models), "
+        "or set DOC_INTEL_OCR_ENGINE=tesseract",
+    ),
+    (
         frozenset({"extraction"}),
         re.compile(r"\bara\b|Arabic", re.I),
         "Install the Tesseract Arabic language pack (apt install tesseract-ocr-ara) or set DOC_INTEL_TESSERACT_CMD",
@@ -523,6 +530,11 @@ async def _check_extraction(deps: HealthDeps) -> CheckResult:
         return CheckResult("extraction", HEALTH_FAILED, reason, details=details)
 
     requested = list(deps.settings.ocr_language_list)
+    if str(info.get("ocr_engine") or "tesseract") == "paddleocr":
+        failure = _paddle_failure(info)
+        if failure:
+            return CheckResult("extraction", HEALTH_FAILED, failure, details=details)
+        return _extraction_ready(smoke, info, details, engine="PaddleOCR")
     installed = _installed_languages(info)
     if installed is None and _tesseract_missing(info):
         return CheckResult("extraction", HEALTH_FAILED, "Tesseract OCR was not found on the server", details=details)
@@ -537,10 +549,30 @@ async def _check_extraction(deps: HealthDeps) -> CheckResult:
                 f"Tesseract language data not found: {', '.join(missing)}",
                 details=details,
             )
+    return _extraction_ready(smoke, info, details)
+
+
+def _paddle_failure(info: dict[str, Any]) -> str | None:
+    """Why the PaddleOCR engine cannot run, or None when its packages and models are there."""
+    paddle = info.get("paddleocr") if isinstance(info.get("paddleocr"), dict) else {}
+    if not paddle.get("installed"):
+        return "PaddleOCR is not installed on the server"
+    if paddle.get("error"):
+        return f"PaddleOCR cannot read the configured OCR languages: {paddle['error']}"
+    missing = [str(m) for m in paddle.get("models_missing") or []]
+    if missing:
+        return f"PaddleOCR models not found on the server: {', '.join(missing)}"
+    return None
+
+
+def _extraction_ready(smoke: dict[str, Any], info: dict[str, Any], details: dict[str, Any], *,
+                      engine: str | None = None) -> CheckResult:
     seconds = smoke.get("seconds")
     took = f" in {float(seconds):.1f} s" if isinstance(seconds, (int, float)) else ""
     version = info.get("document_extractor_version") or info.get("version")
     name = f"document-extractor {version}" if version else "document-extractor"
+    if engine:
+        name = f"{name} with {engine}"
     if smoke.get("busy"):
         return CheckResult(
             "extraction", HEALTH_HEALTHY,

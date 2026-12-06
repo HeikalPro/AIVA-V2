@@ -244,6 +244,13 @@ class _Builder:
         if len(text) <= limit:
             self.append(text, pages, "\n\n", "table")
             return
+        head, rows = _markdown_table_head(text)
+        if head and len(head) <= limit // 2:
+            # Every piece starts with the header: a row of numbers means nothing to the chat
+            # model without its column names. Each piece is a whole table, so it opens a chunk.
+            for group, _ in _group_lines(rows, limit - len(head) - 1):
+                self.append(f"{head}\n{group}", pages, "\n\n", "table")
+            return
         for i, (group, group_sep) in enumerate(_group_lines(text, limit)):
             self.append(group, pages, "\n\n" if i == 0 else group_sep, "table")
 
@@ -413,6 +420,20 @@ def _sentence_pieces(text: str, limit: int) -> list[tuple[str, str]]:
         for j, (part, p_sep) in enumerate(_hard_split(sentence, limit)):
             pieces.append((part, s_sep if j == 0 else p_sep))
     return pieces
+
+
+_MD_RULE = re.compile(r"^\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*)?$")
+
+
+def _markdown_table_head(text: str) -> tuple[str | None, str]:
+    """(header line + rule line, the other lines) of a Markdown table; (None, text) otherwise.
+
+    The extraction worker folds every header row into the first line (``table_markdown``),
+    so the first two lines are the whole header."""
+    lines = text.split("\n")
+    if len(lines) >= 3 and lines[0].lstrip().startswith("|") and _MD_RULE.match(lines[1].strip()):
+        return f"{lines[0].rstrip()}\n{lines[1].strip()}", "\n".join(lines[2:])
+    return None, text
 
 
 def _group_lines(text: str, limit: int) -> list[tuple[str, str]]:

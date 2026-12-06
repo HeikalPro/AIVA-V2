@@ -27,6 +27,7 @@ from backend.doc_intel.extraction import (
     run_smoke_test,
 )
 from backend.doc_intel.normalized import NormalizedDocument
+from backend.doc_intel.settings import DocIntelSettings
 
 try:  # the test directory may or may not be a package
     from . import _doc_fixtures as fx
@@ -185,6 +186,77 @@ def test_to_normalized_maps_blocks_tables_images_and_heading_paths():
     assert out.page_count == 3
     assert [(p.number, p.classification) for p in out.pages] == [(1, "text"), (2, "text"), (3, "scanned")]
     assert out.pages[0].text == "Top\n\nIntro"
+
+
+def test_table_markdown_folds_every_header_row_into_one_header_line():
+    # A hotel rate grid: the room name sits above "Single | Double". The library's own
+    # to_markdown() keeps only the first header row as the Markdown header, so the
+    # occupancy row became an ordinary body row and the chunker could not repeat it.
+    from document_extractor import Table, TableCell
+
+    def head(row, col, text, **kw):
+        return TableCell(row, col, text, is_header=True, **kw)
+
+    table = Table(cells=[
+        head(0, 0, "Dates", col_span=2), head(0, 2, "Season", row_span=2), head(0, 3, "Deluxe Room", col_span=2),
+        head(1, 0, "From"), head(1, 1, "To"), head(1, 3, "Single"), head(1, 4, "Double"),
+        TableCell(2, 0, "3-Mar-30"), TableCell(2, 1, "9-Mar-30"), TableCell(2, 2, "Shoulder"),
+        TableCell(2, 3, "111"), TableCell(2, 4, "122"),
+        TableCell(3, 0, "10-Mar-30"), TableCell(3, 1, "15-Mar-30"), TableCell(3, 2, "High"),
+        TableCell(3, 3, "233"), TableCell(3, 4, "244"),
+    ], n_rows=4, n_cols=5)
+    assert extraction_worker.table_markdown(table) == (
+        "| Dates / From | Dates / To | Season | Deluxe Room / Single | Deluxe Room / Double |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 3-Mar-30 | 9-Mar-30 | Shoulder | 111 | 122 |\n"
+        "| 10-Mar-30 | 15-Mar-30 | High | 233 | 244 |"
+    )
+
+
+def test_table_markdown_folds_label_rows_the_library_did_not_mark_as_header():
+    # In a picture table the library often marks only the first header row. Leading rows
+    # without a single number above a numeric body are labels all the same.
+    from document_extractor import Table, TableCell
+
+    texts = [
+        ["Hotel", "Hotel", "Deluxe Room", "Deluxe Room"],
+        ["Dates", "Season", "Single", "Double"],
+        ["3-Mar-30", "Shoulder", "111", "122"],
+        ["10-Mar-30", "High", "233", "244"],
+        ["16-Mar-30", "Peak", "1,355", "1,366"],
+    ]
+    cells = [TableCell(r, c, t, is_header=(r == 0)) for r, row in enumerate(texts) for c, t in enumerate(row)]
+    table = Table(cells=cells, n_rows=5, n_cols=4)
+    assert table.header_rows() == 1
+    assert extraction_worker.table_markdown(table).split("\n")[:3] == [
+        "| Hotel / Dates | Hotel / Season | Deluxe Room / Single | Deluxe Room / Double |",
+        "| --- | --- | --- | --- |",
+        "| 3-Mar-30 | Shoulder | 111 | 122 |",
+    ]
+
+
+def test_table_markdown_leaves_text_tables_alone():
+    # Leading rows without numbers are content when the body is mostly text too.
+    from document_extractor import Table, TableCell
+
+    texts = [["Item", "Rule"], ["Cots", "Free on request"], ["Extra bed", "Per night, see season"],
+             ["Pets", "Not allowed"], ["Parking", "2 hours"], ["Late checkout", "Until 14:00"]]
+    cells = [TableCell(r, c, t, is_header=(r == 0)) for r, row in enumerate(texts) for c, t in enumerate(row)]
+    table = Table(cells=cells, n_rows=6, n_cols=2)
+    assert extraction_worker.table_markdown(table) == table.to_markdown()
+
+
+def test_table_markdown_keeps_the_library_markdown_for_one_header_row_or_none():
+    from document_extractor import Table, TableCell
+
+    one = Table(cells=[TableCell(0, 0, "Name", is_header=True), TableCell(0, 1, "Fee", is_header=True),
+                       TableCell(1, 0, "Card"), TableCell(1, 1, "50")], n_rows=2, n_cols=2)
+    none = Table(cells=[TableCell(0, 0, "Card"), TableCell(0, 1, "50"),
+                        TableCell(1, 0, "Cheque"), TableCell(1, 1, "10")], n_rows=2, n_cols=2)
+    every_row = Table(cells=[TableCell(0, 0, "A", is_header=True), TableCell(1, 0, "B", is_header=True)],
+                      n_rows=2, n_cols=1)
+    for table in (one, none, every_row):
+        assert extraction_worker.table_markdown(table) == table.to_markdown()
 
 
 # ---- availability and diagnostics ------------------------------------------------------------
@@ -552,6 +624,110 @@ def test_page_ocr_runs_with_the_arabic_language_pack(tmp_path, monkeypatch):
     doc = extraction_worker.extract_job(_job(tmp_path, pdf, tesseract_cmd=TESSERACT, languages=["ara", "eng"]))
     assert doc.extractor["fallback"] == "page_ocr"
     assert doc.extractor["ocr_languages"] == ["ara", "eng"]
+    assert "7310" in doc.pages[0].text
+
+
+# ---- OCR engine and table detection (production default: PaddleOCR, full) ---------------------
+
+PADDLE_MODELS = ["PP-OCRv5_mobile_det", "arabic_PP-OCRv5_mobile_rec", "en_PP-OCRv5_mobile_rec"]
+_PADDLE = extraction._paddle_status(DocIntelSettings(_env_file=None), ["ara", "eng"], dict(os.environ))
+needs_paddleocr = pytest.mark.skipif(
+    not (_PADDLE["installed"] and _PADDLE["error"] is None and not _PADDLE["models_missing"]),
+    reason="PaddleOCR with its ara/eng models is not installed",
+)
+
+
+def _paddle_job(tmp_path: Path, pdf: bytes | None = None, **changes) -> dict:
+    job = _job(tmp_path, pdf or fx.make_pdf([["Heading", "Body"]]), tesseract_cmd="/usr/bin/tesseract",
+               languages=["ara", "eng"])
+    job.update({"ocr_engine": "paddleocr", "table_detection": "full", **changes})
+    return job
+
+
+def test_settings_default_to_paddleocr_with_full_table_detection(tmp_path):
+    defaults = DocIntelSettings(_env_file=None, storage_dir=str(tmp_path))
+    assert (defaults.ocr_engine, defaults.table_detection, defaults.paddle_model_dir) == ("paddleocr", "full", None)
+    spelled = DocIntelSettings(_env_file=None, ocr_engine=" Tesseract ", table_detection="RULED")
+    assert (spelled.ocr_engine, spelled.table_detection) == ("tesseract", "ruled")
+    with pytest.raises(ValueError):  # pydantic's ValidationError is a ValueError
+        DocIntelSettings(_env_file=None, ocr_engine="azure")
+
+
+def test_job_carries_the_ocr_engine_and_table_detection(tmp_path):
+    settings = fx.make_settings(tmp_path, ocr_engine="paddleocr", table_detection="full",
+                                paddle_model_dir=" /opt/paddle-models ")
+    job = extraction._job_base(tmp_path / "a.pdf", filename="a.pdf", media_type=fx.PDF_MEDIA_TYPE, sha256="0" * 64,
+                               settings=settings, timeout=60)
+    assert (job["ocr_engine"], job["table_detection"], job["paddle_model_dir"]) == ("paddleocr", "full", "/opt/paddle-models")
+
+
+def test_options_for_paddleocr_never_download_models(tmp_path):
+    import document_extractor as de
+
+    options = extraction_worker._options(de, _paddle_job(tmp_path, paddle_model_dir="/opt/paddle-models"))
+    options.validate()
+    assert (options.ocr_engine, options.table_detection) == ("paddleocr", "full")
+    # no tesseract_cmd: it belongs to the other engine
+    assert options.extra == {"paddle_allow_download": False, "paddle_cpu_threads": 1,
+                             "paddle_model_dir": "/opt/paddle-models"}
+
+
+def test_paddleocr_threads_stay_within_the_worker_omp_thread_limit(tmp_path, monkeypatch):
+    # More Paddle threads than OMP_THREAD_LIMIT allows (Paddle's default under the worker's
+    # limit of 1) makes PaddleOCR misread most table cells, differently on each run.
+    import document_extractor as de
+
+    monkeypatch.delenv("OMP_THREAD_LIMIT", raising=False)
+    child_limit = int(extraction._child_env(DocIntelSettings(_env_file=None))["OMP_THREAD_LIMIT"])
+    options = extraction_worker._options(de, _paddle_job(tmp_path))
+    assert options.extra["paddle_cpu_threads"] == 1 <= child_limit
+
+
+def test_options_of_a_job_without_the_engine_fields_keep_tesseract_and_ruled_tables(tmp_path):
+    import document_extractor as de
+
+    job = _job(tmp_path, fx.make_pdf([["Heading", "Body"]]), tesseract_cmd="/usr/bin/tesseract", languages=["eng"])
+    options = extraction_worker._options(de, job)
+    assert (options.ocr_engine, options.table_detection) == ("tesseract", "ruled")
+    assert options.extra == {"tesseract_cmd": "/usr/bin/tesseract"}
+
+
+def test_an_unknown_ocr_engine_in_a_job_is_a_settings_error(tmp_path):
+    import document_extractor as de
+
+    with pytest.raises(extraction_worker.JobFailed) as failure:
+        extraction_worker._options(de, _paddle_job(tmp_path, ocr_engine="azure"))
+    assert failure.value.code == "config_error"
+    assert "DOC_INTEL_OCR_ENGINE" in failure.value.suggested_action
+
+
+def test_extractor_info_lists_missing_paddleocr_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("PADDLE_PDX_CACHE_HOME", str(tmp_path / "empty-cache"))  # not this machine's own cache
+    info = extractor_info(fx.make_settings(tmp_path, ocr_engine="paddleocr", paddle_model_dir=str(tmp_path / "models")))
+    assert (info["ocr_engine"], info["table_detection"]) == ("paddleocr", "ruled")
+    assert info["paddleocr"]["models_required"] == PADDLE_MODELS
+    assert info["paddleocr"]["models_missing"] == PADDLE_MODELS
+    assert info["ocr_available"] is False and info["ocr_languages_missing"] == ["ara", "eng"]
+
+
+def test_extractor_info_finds_installed_paddleocr_models(tmp_path, monkeypatch):
+    monkeypatch.setenv("PADDLE_PDX_CACHE_HOME", str(tmp_path / "empty-cache"))
+    models = tmp_path / "models"
+    for name in PADDLE_MODELS:
+        (models / name).mkdir(parents=True)
+        (models / name / "inference.yml").write_text("Global: {}\n", encoding="utf-8")
+    info = extractor_info(fx.make_settings(tmp_path, ocr_engine="paddleocr", paddle_model_dir=str(models)))
+    assert info["paddleocr"]["models_missing"] == [] and info["paddleocr"]["languages_ready"] == ["ara", "eng"]
+    assert info["ocr_available"] is info["paddleocr"]["installed"]  # the packages are the only other condition
+
+
+@needs_paddleocr
+def test_page_ocr_runs_with_paddleocr(tmp_path, monkeypatch):
+    _pretend_reversed(monkeypatch)
+    pdf = fx.make_pdf([["Mixed page", "Marker 7310 read by PaddleOCR"]], font_size=18)
+    doc = extraction_worker.extract_job(_paddle_job(tmp_path, pdf))
+    assert doc.extractor["fallback"] == "page_ocr"
+    assert (doc.extractor["ocr_engine"], doc.extractor["table_detection"]) == ("paddleocr", "full")
     assert "7310" in doc.pages[0].text
 
 

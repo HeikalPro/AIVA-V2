@@ -135,8 +135,9 @@ def extraction_available() -> tuple[bool, str | None]:
 
 
 def extractor_info(settings: DocIntelSettings) -> dict[str, Any]:
-    """Versions and OCR capabilities for diagnostics: document_extractor version,
-    tesseract path/version, installed vs requested OCR languages. Never raises."""
+    """Versions and OCR capabilities for diagnostics: document_extractor version, the OCR
+    engine in use, tesseract path/version, PaddleOCR models, installed vs requested OCR
+    languages (of the engine in use). Never raises."""
     requested = list(settings.ocr_language_list)
     info: dict[str, Any] = {
         "available": False,
@@ -145,17 +146,23 @@ def extractor_info(settings: DocIntelSettings) -> dict[str, Any]:
         "pypdfium2_version": None,
         "pdf_engine": "pdfium",
         "mode": settings.extraction_mode,
+        "ocr_engine": settings.ocr_engine,
+        "table_detection": settings.table_detection,
         "ocr_languages_requested": requested,
-        # None = unknown (Tesseract missing, or its languages could not be listed).
+        # Of the engine in use. None = unknown (engine missing, or its languages could not be listed).
         "ocr_languages_installed": None,
         "ocr_languages_missing": list(requested),
         "pytesseract_installed": False,
         # The binary was found AND runs (its version could be read).
         "tesseract_available": False,
-        # Tesseract available, pytesseract installed, and every requested language present.
+        # The engine in use is installed and can read every requested language.
         "ocr_available": False,
         "tesseract": {
             "available": False, "found": False, "path": None, "configured": None, "version": None, "error": None,
+        },
+        "paddleocr": {
+            "installed": False, "version": None, "paddlepaddle_version": None,
+            "models_required": [], "models_missing": [], "model_dirs": [], "error": None,
         },
     }
     try:
@@ -168,6 +175,7 @@ def extractor_info(settings: DocIntelSettings) -> dict[str, Any]:
         tesseract = info["tesseract"]
         path, configured = _resolve_tesseract(settings, env)
         tesseract["configured"] = configured
+        tesseract_installed: list[str] | None = None
         if path is None:
             tesseract["error"] = (
                 "The configured Tesseract binary was not found (DOC_INTEL_TESSERACT_CMD / TESSERACT_CMD)"
@@ -181,16 +189,70 @@ def extractor_info(settings: DocIntelSettings) -> dict[str, Any]:
             installed, langs_error = _tesseract_languages(path, env)
             tesseract["error"] = version_error or langs_error
             if langs_error is None:
-                info["ocr_languages_installed"] = installed
-                info["ocr_languages_missing"] = [lang for lang in requested if lang not in installed]
-        info["ocr_available"] = bool(
-            info["tesseract_available"] and info["pytesseract_installed"]
-            and info["ocr_languages_installed"] is not None and not info["ocr_languages_missing"]
-        )
+                tesseract_installed = installed
+
+        if settings.ocr_engine == "paddleocr":
+            paddle = info["paddleocr"] = _paddle_status(settings, requested, env)
+            if paddle["installed"] and paddle["error"] is None:
+                info["ocr_languages_installed"] = paddle["languages_ready"]
+                info["ocr_languages_missing"] = [lang for lang in requested if lang not in paddle["languages_ready"]]
+            info["ocr_available"] = bool(
+                paddle["installed"] and paddle["error"] is None and not paddle["models_missing"]
+            )
+        else:
+            if tesseract_installed is not None:
+                info["ocr_languages_installed"] = tesseract_installed
+                info["ocr_languages_missing"] = [lang for lang in requested if lang not in tesseract_installed]
+            info["ocr_available"] = bool(
+                info["tesseract_available"] and info["pytesseract_installed"]
+                and info["ocr_languages_installed"] is not None and not info["ocr_languages_missing"]
+            )
     except Exception as exc:  # diagnostics must never break the caller
         _log.warning("doc_intel: extractor_info failed", exc_info=True)
         info["error"] = f"Diagnostics failed ({type(exc).__name__})"
     return info
+
+
+def _paddle_status(settings: DocIntelSettings, requested: list[str], env: dict[str, str]) -> dict[str, Any]:
+    """PaddleOCR packages and the models the requested languages need, looked up where the
+    library looks (the setting / PADDLE_OCR_MODEL_DIR, then PaddleX's cache). Never imports
+    Paddle itself, which is slow and heavy: only document-extractor's model table."""
+    status: dict[str, Any] = {
+        "installed": False, "version": None, "paddlepaddle_version": None,
+        "models_required": [], "models_missing": [], "model_dirs": [], "languages_ready": [], "error": None,
+    }
+    status["installed"] = (
+        importlib.util.find_spec("paddleocr") is not None and importlib.util.find_spec("paddle") is not None
+    )
+    status["version"] = _package_version("paddleocr")
+    status["paddlepaddle_version"] = _package_version("paddlepaddle")
+    try:
+        from document_extractor.ocr import paddle as de_paddle
+    except ImportError:
+        status["error"] = "This document-extractor version has no PaddleOCR engine"
+        return status
+    # The child's environment is this process's minus secrets, so PaddleX's cache location
+    # (PADDLE_PDX_CACHE_HOME, read by model_roots) is the same here as in the worker.
+    model_dir = (settings.paddle_model_dir or "").strip() or (env.get("PADDLE_OCR_MODEL_DIR") or "").strip() or None
+    roots = de_paddle.model_roots(model_dir)
+    status["model_dirs"] = [str(r) for r in roots]
+
+    def present(model: str) -> bool:
+        return any((root / model / "inference.yml").is_file() for root in roots)
+
+    try:
+        main, secondary = de_paddle.rec_models_for(requested)
+    except Exception as exc:  # OCRError: a language PaddleOCR has no model for, or two scripts
+        status["error"] = scrub_detail(exc, 200)
+        return status
+    required = [de_paddle.DET_MODEL, main] + ([secondary] if secondary else [])
+    status["models_required"] = required
+    status["models_missing"] = [m for m in required if not present(m)]
+    if present(de_paddle.DET_MODEL):
+        status["languages_ready"] = [
+            lang for lang in requested if lang in de_paddle.REC_MODELS and present(de_paddle.REC_MODELS[lang])
+        ]
+    return status
 
 
 def run_extraction(
@@ -365,8 +427,11 @@ def _job_base(
         "sha256": sha256,
         "mode": settings.extraction_mode.strip().lower(),
         "ocr_languages": list(settings.ocr_language_list),
+        "ocr_engine": settings.ocr_engine,
+        "table_detection": settings.table_detection,
         "max_pages": settings.max_pages,
         "tesseract_cmd": (settings.tesseract_cmd or "").strip() or None,
+        "paddle_model_dir": (settings.paddle_model_dir or "").strip() or None,
         "page_ocr_dpi": PAGE_OCR_DPI,
         "timeout_seconds": timeout,
     }
@@ -418,7 +483,10 @@ def _child_env(settings: DocIntelSettings) -> dict[str, str]:
     tesseract_cmd = (settings.tesseract_cmd or "").strip()
     if tesseract_cmd:
         env["TESSERACT_CMD"] = tesseract_cmd
-    env.setdefault("OMP_THREAD_LIMIT", "1")  # one Tesseract thread: chat shares this machine
+    env.setdefault("OMP_THREAD_LIMIT", "1")  # one OCR thread: chat shares this machine
+    # PaddleX contacts its model hosters when it is imported; the models are installed
+    # locally and never downloaded at run time (see the worker's paddle_allow_download).
+    env["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     env["PYTHONIOENCODING"] = "utf-8"
     existing = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(_ROOT) + (os.pathsep + existing if existing else "")
