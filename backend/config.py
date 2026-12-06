@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     kb_source_base_url: str = "http://192.168.1.13/halankb/view.php?id="
     # Max source links per answer (from top RAG hits; retrieval may use more chunks for context).
     kb_source_max_count: int = 1
+    # Account ids (comma-separated) whose chat answers from their published documents through
+    # deterministic tools (lookups by date, sums over nights, calculator) instead of the top-k
+    # chunks. Empty = off for every account (the normal chat). Example: CHAT_DOC_TOOLS_ACCOUNTS=24
+    chat_doc_tools_accounts: str = ""
 
     zoho_desk_api_base: str = "https://desk.zoho.com/api/v1"
     zoho_ticket_sync_enabled: bool = False

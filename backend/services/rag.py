@@ -345,6 +345,36 @@ async def stream_rag_response(
     start = time.perf_counter()
     kb_base = resolve_kb_source_base_url(kb_source_base_url, settings)
 
+    # Accounts listed in CHAT_DOC_TOOLS_ACCOUNTS answer through the document tools. Any problem
+    # there (or no published extraction in this chat) falls through to the normal chat below.
+    if (settings.chat_doc_tools_accounts or "").strip():
+        answered = None
+        try:
+            from backend.services.doc_tools.chat import answer_with_doc_tools, doc_tools_enabled
+
+            if doc_tools_enabled(settings, account_id):
+                answered = await answer_with_doc_tools(
+                    db,
+                    embedding_svc,
+                    account_id=account_id,
+                    corpus_id=corpus_id,
+                    session_id=session_id,
+                    user_message=user_message,
+                    verticals=verticals,
+                    kb_base=kb_base,
+                    settings=settings,
+                    started=start,
+                )
+        except Exception:
+            _log.exception("Document tools failed for account %s; using the normal chat", account_id)
+            answered = None
+        if answered is not None:
+            text, result = answered
+            if text:
+                yield text, None
+            yield "", result
+            return
+
     system_template, _ = await load_active_prompt(db, account_id)
     llm_row = await load_llm_config(db, account_id)
     history = await load_conversation_history(db, session_id)
