@@ -584,9 +584,64 @@ def to_normalized(doc: Any, *, filename: str, media_type: str, sha256: str, kind
     )
 
 
+def table_markdown(table: Any) -> str:
+    """A table as Markdown with every header row folded into ONE header line.
+
+    The library's ``to_markdown()`` puts only the first header row in the Markdown header;
+    the others (a hotel grid's "Single | Double" under each room name) come out as body rows.
+    The chunker repeats the header line above every piece of a table too big for one chunk,
+    so the header must be a single line that names each column in full: header rows are
+    joined column by column ("Deluxe Room / Double"), each text once. A table with at most
+    one header row, or with nothing but header rows, keeps the library's Markdown.
+
+    Header rows the library did not mark count too (see ``_unmarked_header_rows``): in a
+    table found in a picture it often marks only the first one.
+    """
+    rows = table.to_rows()
+    n = max(table.header_rows(), _unmarked_header_rows(rows))
+    if not rows or n <= 1 or n >= len(rows):
+        return table.to_markdown()
+
+    def esc(s: str) -> str:
+        return s.replace("|", "\\|").replace("\n", " ").strip()
+
+    names = []
+    for col in range(len(rows[0])):
+        parts: list[str] = []
+        for row in rows[:n]:
+            text = esc(row[col])
+            if text and text not in parts:
+                parts.append(text)
+        names.append(" / ".join(parts))
+    lines = ["| " + " | ".join(names) + " |", "|" + "|".join(" --- " for _ in names) + "|"]
+    lines += ["| " + " | ".join(esc(x) for x in row) + " |" for row in rows[n:]]
+    return "\n".join(lines)
+
+
+_NUMBER_CELL = re.compile(r"^[-+]?\(?\d[\d,]*(?:\.\d+)?%?\)?$")
+_MAX_UNMARKED_HEADER_ROWS = 4
+
+
+def _unmarked_header_rows(rows: list[list[str]]) -> int:
+    """How many leading rows of a numeric table are labels: rows without a single number above
+    a body whose rows nearly all hold one (a rate grid's room names, then "Single | Double").
+    0 when there are more than a few such rows or the body is mostly text: then the rows are
+    content, not labels."""
+    def has_number(row: list[str]) -> bool:
+        return any(_NUMBER_CELL.match(cell.strip()) for cell in row if cell.strip())
+
+    k = 0
+    while k < len(rows) and not has_number(rows[k]):
+        k += 1
+    body = rows[k:]
+    if k > _MAX_UNMARKED_HEADER_ROWS or not body:
+        return 0
+    return k if sum(1 for row in body if has_number(row)) >= 0.8 * len(body) else 0
+
+
 def _block_text(doc: Any, block: Any, scanned: set[int]) -> str:
     if block.kind == "table" and block.table is not None:
-        return block.table.to_markdown() or block.table.to_text()
+        return table_markdown(block.table) or block.table.to_text()
     if block.kind == "image":
         # A picture's OCR text; on a scanned page the page's own OCR blocks already carry it.
         image = doc.images.get(block.image_id or "")

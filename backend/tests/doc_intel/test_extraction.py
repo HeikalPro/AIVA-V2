@@ -188,6 +188,77 @@ def test_to_normalized_maps_blocks_tables_images_and_heading_paths():
     assert out.pages[0].text == "Top\n\nIntro"
 
 
+def test_table_markdown_folds_every_header_row_into_one_header_line():
+    # A hotel rate grid: the room name sits above "Single | Double". The library's own
+    # to_markdown() keeps only the first header row as the Markdown header, so the
+    # occupancy row became an ordinary body row and the chunker could not repeat it.
+    from document_extractor import Table, TableCell
+
+    def head(row, col, text, **kw):
+        return TableCell(row, col, text, is_header=True, **kw)
+
+    table = Table(cells=[
+        head(0, 0, "Dates", col_span=2), head(0, 2, "Season", row_span=2), head(0, 3, "Deluxe Room", col_span=2),
+        head(1, 0, "From"), head(1, 1, "To"), head(1, 3, "Single"), head(1, 4, "Double"),
+        TableCell(2, 0, "3-Mar-30"), TableCell(2, 1, "9-Mar-30"), TableCell(2, 2, "Shoulder"),
+        TableCell(2, 3, "111"), TableCell(2, 4, "122"),
+        TableCell(3, 0, "10-Mar-30"), TableCell(3, 1, "15-Mar-30"), TableCell(3, 2, "High"),
+        TableCell(3, 3, "233"), TableCell(3, 4, "244"),
+    ], n_rows=4, n_cols=5)
+    assert extraction_worker.table_markdown(table) == (
+        "| Dates / From | Dates / To | Season | Deluxe Room / Single | Deluxe Room / Double |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 3-Mar-30 | 9-Mar-30 | Shoulder | 111 | 122 |\n"
+        "| 10-Mar-30 | 15-Mar-30 | High | 233 | 244 |"
+    )
+
+
+def test_table_markdown_folds_label_rows_the_library_did_not_mark_as_header():
+    # In a picture table the library often marks only the first header row. Leading rows
+    # without a single number above a numeric body are labels all the same.
+    from document_extractor import Table, TableCell
+
+    texts = [
+        ["Hotel", "Hotel", "Deluxe Room", "Deluxe Room"],
+        ["Dates", "Season", "Single", "Double"],
+        ["3-Mar-30", "Shoulder", "111", "122"],
+        ["10-Mar-30", "High", "233", "244"],
+        ["16-Mar-30", "Peak", "1,355", "1,366"],
+    ]
+    cells = [TableCell(r, c, t, is_header=(r == 0)) for r, row in enumerate(texts) for c, t in enumerate(row)]
+    table = Table(cells=cells, n_rows=5, n_cols=4)
+    assert table.header_rows() == 1
+    assert extraction_worker.table_markdown(table).split("\n")[:3] == [
+        "| Hotel / Dates | Hotel / Season | Deluxe Room / Single | Deluxe Room / Double |",
+        "| --- | --- | --- | --- |",
+        "| 3-Mar-30 | Shoulder | 111 | 122 |",
+    ]
+
+
+def test_table_markdown_leaves_text_tables_alone():
+    # Leading rows without numbers are content when the body is mostly text too.
+    from document_extractor import Table, TableCell
+
+    texts = [["Item", "Rule"], ["Cots", "Free on request"], ["Extra bed", "Per night, see season"],
+             ["Pets", "Not allowed"], ["Parking", "2 hours"], ["Late checkout", "Until 14:00"]]
+    cells = [TableCell(r, c, t, is_header=(r == 0)) for r, row in enumerate(texts) for c, t in enumerate(row)]
+    table = Table(cells=cells, n_rows=6, n_cols=2)
+    assert extraction_worker.table_markdown(table) == table.to_markdown()
+
+
+def test_table_markdown_keeps_the_library_markdown_for_one_header_row_or_none():
+    from document_extractor import Table, TableCell
+
+    one = Table(cells=[TableCell(0, 0, "Name", is_header=True), TableCell(0, 1, "Fee", is_header=True),
+                       TableCell(1, 0, "Card"), TableCell(1, 1, "50")], n_rows=2, n_cols=2)
+    none = Table(cells=[TableCell(0, 0, "Card"), TableCell(0, 1, "50"),
+                        TableCell(1, 0, "Cheque"), TableCell(1, 1, "10")], n_rows=2, n_cols=2)
+    every_row = Table(cells=[TableCell(0, 0, "A", is_header=True), TableCell(1, 0, "B", is_header=True)],
+                      n_rows=2, n_cols=1)
+    for table in (one, none, every_row):
+        assert extraction_worker.table_markdown(table) == table.to_markdown()
+
+
 # ---- availability and diagnostics ------------------------------------------------------------
 
 

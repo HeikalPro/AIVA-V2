@@ -208,6 +208,44 @@ def test_big_table_is_split_by_lines():
     assert joined == lines  # every row once, in order (no overlap inside tables)
 
 
+RATE_HEADER = (
+    "| From | To | Season | Deluxe Room / Single | Deluxe Room / Double |\n"
+    "| --- | --- | --- | --- | --- |"
+)
+
+
+def test_big_markdown_table_repeats_its_header_in_every_chunk():
+    # A row of prices means nothing to the chat model without its column names: a split
+    # rate grid used to leave every chunk after the first with bare rows of numbers.
+    rows = [f"| {d:02d}-Jan-27 | {d:02d}-Jan-27 | High | {400 + d} | {420 + d} |" for d in range(1, 29)]
+    chunks = build(make_doc([para(RATE_HEADER + "\n" + "\n".join(rows), page=1, kind="table")]))
+    assert len(chunks) > 1
+    seen: list[str] = []
+    for chunk in chunks:
+        assert len(chunk.text) <= 600
+        lines = body(chunk).split("\n")
+        assert "\n".join(lines[:2]) == RATE_HEADER
+        seen += lines[2:]
+    assert seen == rows  # every row once, in order
+
+
+def test_markdown_table_that_fits_is_not_given_a_second_header():
+    rows = [f"| {d:02d}-Jan-27 | {d:02d}-Jan-27 | High | {400 + d} | {420 + d} |" for d in range(1, 5)]
+    table = RATE_HEADER + "\n" + "\n".join(rows)
+    (chunk,) = build(make_doc([para(table, page=1, kind="table")]))
+    assert body(chunk) == table
+
+
+def test_table_header_too_big_to_repeat_falls_back_to_plain_line_split():
+    wide = "| " + " | ".join(f"Column number {i} with a long label" for i in range(10)) + " |"
+    rule = "|" + "|".join(" --- " for _ in range(10)) + "|"
+    rows = [f"| {i} |" + " x |" * 9 for i in range(40)]
+    lines = [wide, rule, *rows]
+    chunks = build(make_doc([para("\n".join(lines), page=1, kind="table")]))
+    joined = [line for c in chunks for line in body(c).split("\n")]
+    assert joined == lines  # header once, rows once: no header repeated
+
+
 def test_ocr_output_falls_back_to_page_paragraphs():
     doc = make_doc(
         blocks=[],
